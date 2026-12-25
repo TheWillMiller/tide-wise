@@ -372,7 +372,15 @@ Use `tide_time_mode: as_is` when the entity already exposes local clock times or
 
 If your source integration does not expose a compatible attribute, use [examples/international-template-sensor.yaml](examples/international-template-sensor.yaml) as the Home Assistant template sensor shape.
 
+## Refresh behavior
+
+TideWise checks its source every 15 minutes and updates the clock and tide display every minute. UKHO and generic Home Assistant tide cards also refresh as soon as the selected sensor changes, disappears or comes back online. A failed refresh leaves an error visible until the next successful update.
+
+Rows with missing heights are skipped. A reported zero remains a valid tide height. When the NOAA interval series is missing, TideWise can still draw a curve from at least two valid high and low events.
+
 ## Dashboard Size
+
+The chart redraws when the card changes size, including on phone rotation. Resizing uses the predictions already loaded.
 
 The chart positions `NOW`, the next high and low times, and any configured tide limits around the marker dots. On narrow cards it moves labels to the other side of a marker or stacks them. If a label still will not fit, the chart omits it and keeps the marker or limit line. The next high and low times also appear below the chart. Screen readers can read the current level, configured limits, and plotted turn times from the chart description.
 

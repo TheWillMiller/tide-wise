@@ -4,6 +4,9 @@
 
 - Fixed overlapping `NOW` and high/low captions on narrow tide charts ([#13](https://github.com/TheWillMiller/tide-wise/issues/13)). The chart also reserves room for configured limits, marker dots, and axis numbers.
 - Added a screen reader summary of the current level, configured limits, and high/low times on the chart.
+- Redraw the chart when the card changes size and keep high and low captions visible near steep turns on phones.
+- Refresh UKHO and generic cards when the selected Home Assistant sensor changes or recovers. Prevent old station requests and minute ticks from restoring stale predictions after a switch or error.
+- Skip missing heights while retaining real zeros. Use valid NOAA turns when interval predictions are missing and preserve CHS forecasts already spaced six minutes apart.
 
 ## 0.9.9
 

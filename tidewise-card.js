@@ -330,7 +330,9 @@ class TideWiseCard extends HTMLElement {
     this._clockInterval = null;
     this._chartCanvas = null;
     this._fishBand = null;
-    this._waitingForHassState = false;
+    this._request = null;
+    this._detached = false;
+    this._chartObserver = null;
   }
 
   static getStubConfig() {
@@ -365,13 +367,12 @@ class TideWiseCard extends HTMLElement {
   }
 
   set hass(hass) {
+    const previous = this._hass?.states;
     this._hass = hass;
-    if (this._waitingForHassState && this._config?.provider === "ukho_entity") {
-      this._waitingForHassState = false;
-      this._fetchData();
-    }
-    if (this._waitingForHassState && this._config?.provider === "generic_entity") {
-      this._waitingForHassState = false;
+    const { provider, ukho_entity, tide_entity } = this._config;
+    const id = (provider === "ukho_entity" ? ukho_entity : provider === "generic_entity" ? tide_entity : "")?.trim();
+    // HA replaces the changed entity's state object on each update.
+    if (id && (Boolean(previous) !== Boolean(hass?.states) || previous?.[id] !== hass?.states?.[id])) {
       this._fetchData();
     }
   }
@@ -426,6 +427,7 @@ class TideWiseCard extends HTMLElement {
     };
     this.setAttribute("theme-mode", this._config.theme_mode);
     if (previousConfig.provider !== this._config.provider || previousConfig.station !== this._config.station || previousConfig.ca_station !== this._config.ca_station || previousConfig.ca_series_code !== this._config.ca_series_code || previousConfig.ukho_entity !== this._config.ukho_entity || previousConfig.ukho_time_mode !== this._config.ukho_time_mode || previousConfig.tide_entity !== this._config.tide_entity || previousConfig.tide_time_mode !== this._config.tide_time_mode || previousConfig.tide_time_zone !== this._config.tide_time_zone || previousConfig.time_offset_minutes !== this._config.time_offset_minutes || previousConfig.height_offset !== this._config.height_offset || previousConfig.beach_area !== this._config.beach_area || previousConfig.surf_zone !== this._config.surf_zone || previousConfig.mode !== this._config.mode) this._fishBand = null;
+    this._clearData();
     this._render();
     this._fetchData();
   }
@@ -468,20 +470,25 @@ class TideWiseCard extends HTMLElement {
   }
 
   connectedCallback() {
+    if (this._detached) {
+      this._detached = false;
+      this._fetchData();
+    }
     this._refreshInterval = setInterval(() => this._fetchData(), 15 * 60 * 1000);
     this._clockInterval = setInterval(() => this._updateLive(), 60 * 1000);
   }
 
   disconnectedCallback() {
+    this._detached = true;
+    this._request?.abort();
+    this._clearChart();
     clearInterval(this._refreshInterval);
     clearInterval(this._clockInterval);
   }
 
   async _fetchData() {
-    if (this._config.provider === "chs_iwls") {
-      await this._fetchCanadaData();
-      return;
-    }
+    if (this._detached || !this._config.provider) return;
+    this._request?.abort();
     if (this._config.provider === "ukho_entity") {
       this._fetchUkEntityData();
       return;
@@ -490,30 +497,50 @@ class TideWiseCard extends HTMLElement {
       this._fetchGenericEntityData();
       return;
     }
+    // One cancellation boundary covers tide predictions and all optional sources.
+    const request = new AbortController();
+    this._request = request;
+    try {
+      if (this._config.provider === "chs_iwls") await this._fetchCanadaData(request.signal);
+      else await this._fetchNoaaData(request.signal);
+    } finally {
+      // A failed request may have left siblings pending in Promise.all.
+      request.abort();
+      if (this._request === request) this._request = null;
+    }
+  }
+
+  async _fetchNoaaData(signal) {
     const { station, units } = this._config;
     const today = this._dateStr(0);
     const tomorrow = this._dateStr(1);
     const base = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter";
     const cp = `station=${station}&datum=MLLW&time_zone=lst_ldt&units=${units}&application=tidewise_card&format=json`;
     try {
-      const autoPromise = this._config.auto_sources ? this._fetchAutoSources().catch((err) => ({ error: err.message })) : Promise.resolve({});
+      const autoPromise = this._config.auto_sources ? this._fetchAutoSources(signal).catch((err) => ({ error: err.message })) : Promise.resolve({});
       const [cr, hr, autoData] = await Promise.all([
-        fetch(`${base}?begin_date=${today}&end_date=${tomorrow}&${cp}&product=predictions&interval=6`),
-        fetch(`${base}?begin_date=${today}&end_date=${tomorrow}&${cp}&product=predictions&interval=hilo`),
+        fetch(`${base}?begin_date=${today}&end_date=${tomorrow}&${cp}&product=predictions&interval=6`, { signal }),
+        fetch(`${base}?begin_date=${today}&end_date=${tomorrow}&${cp}&product=predictions&interval=hilo`, { signal }),
         autoPromise
       ]);
       const cj = await cr.json();
       const hj = await hr.json();
+      if (signal.aborted) return;
       if (hj.error) throw new Error(this._friendlyNoaaError(hj.error?.message));
-      const hilo = hj.predictions || [];
-      let predictions = cj.predictions || [];
-      if (cj.error && hilo.length >= 2) predictions = this._buildPredictionsFromHilo(hilo);
+      const validRows = rows => Array.isArray(rows) ? rows.filter(row =>
+        this._hasHeight(row?.v) && Number.isFinite(this._parsePredictionTime(row.t).getTime())
+      ) : [];
+      const hilo = validRows(hj.predictions);
+      let predictions = validRows(cj.predictions);
+      const intervalFallback = Boolean(cj.error) || predictions.length < 2;
+      if (intervalFallback && hilo.length >= 2) predictions = this._buildPredictionsFromHilo(hilo);
       else if (cj.error) throw new Error(this._friendlyNoaaError(cj.error?.message));
-      this._data = { predictions, hilo, intervalFallback: Boolean(cj.error && predictions.length) };
+      if (predictions.length < 2) throw new Error("No predictions returned");
+      this._data = { predictions, hilo, intervalFallback };
       this._autoData = autoData || {};
       this._renderData();
     } catch (err) {
-      this._renderError(err.message);
+      if (!signal.aborted) this._renderError(err.message);
     }
   }
 
@@ -524,7 +551,6 @@ class TideWiseCard extends HTMLElement {
       return;
     }
     if (!this._hass?.states) {
-      this._waitingForHassState = true;
       this._renderError("Waiting for Home Assistant state data before loading the UKHO Tides sensor.");
       return;
     }
@@ -560,7 +586,6 @@ class TideWiseCard extends HTMLElement {
       return;
     }
     if (!this._hass?.states) {
-      this._waitingForHassState = true;
       this._renderError("Waiting for Home Assistant state data before loading the tide entity.");
       return;
     }
@@ -603,7 +628,7 @@ class TideWiseCard extends HTMLElement {
           ? row[2]
           : row?.type ?? row?.eventType ?? row?.tideType ?? row?.tide_type ?? row?.tide ?? row?.name ?? row?.state;
         const time = this._applyTimeOffset(this._parseGenericEntityTime(timeRaw));
-        const metres = this._parseNumericState(heightRaw);
+        const metres = this._parseNumericState(heightRaw) ?? NaN;
         const value = (this._config.units === "metric" ? metres : metres * 3.28084) + this._heightOffset();
         return { time, value, type: this._normalizeHiloType(explicitType) };
       })
@@ -827,7 +852,7 @@ class TideWiseCard extends HTMLElement {
     );
   }
 
-  async _fetchCanadaData() {
+  async _fetchCanadaData(signal) {
     let stationId = String(this._config.ca_station || "").trim();
     if (!stationId) {
       this._renderError("Choose a Canadian CHS station.");
@@ -840,27 +865,35 @@ class TideWiseCard extends HTMLElement {
     try {
       const stationCode = this._canadaStationCodeFromInput(stationId);
       if (stationCode) {
-        const resolved = await this._fetchCanadaStationByCode(stationCode);
+        const resolved = await this._fetchCanadaStationByCode(stationCode, signal);
+        if (signal.aborted) return;
         stationId = resolved.id;
         if (!this._config.ca_station_code) this._config.ca_station_code = resolved.code;
         if (!this._config.ca_series_code && resolved.seriesCode) this._config.ca_series_code = resolved.seriesCode;
       }
-      const loaded = await this._fetchCanadaSeriesRows(stationId, from, to);
-      const rows = loaded.rows;
-      const predictions = rows
-        .filter((_, index) => index % 6 === 0)
+      const loaded = await this._fetchCanadaSeriesRows(stationId, from, to, signal);
+      if (signal.aborted) return;
+      // CHS feeds can already be six minutes apart. Sample by elapsed time
+      // so a missing minute or a coarser forecast doesn't shift the turns.
+      let lastTime = -Infinity;
+      const sampled = loaded.rows.filter(item => {
+        if (item.time.getTime() - lastTime < 6 * 60000) return false;
+        lastTime = item.time.getTime();
+        return true;
+      });
+      const predictions = (sampled.length >= 4 ? sampled : loaded.rows)
         .map((item) => ({ t: this._formatNoaaTime(item.time), v: item.value.toFixed(3) }));
       const hilo = this._deriveHiloFromPredictions(predictions);
       this._data = { predictions, hilo, intervalFallback: false, provider: "chs_iwls", caSeriesCode: loaded.seriesCode };
       this._autoData = {};
       this._renderData();
     } catch (err) {
-      this._renderError(`CHS tide data unavailable: ${err.message}`);
+      if (!signal.aborted) this._renderError(`CHS tide data unavailable: ${err.message}`);
     }
   }
 
-  async _fetchCanadaStationByCode(code) {
-    const res = await fetch(`https://api-iwls.dfo-mpo.gc.ca/api/v1/stations?code=${encodeURIComponent(code)}`);
+  async _fetchCanadaStationByCode(code, signal) {
+    const res = await fetch(`https://api-iwls.dfo-mpo.gc.ca/api/v1/stations?code=${encodeURIComponent(code)}`, { signal });
     if (!res.ok) throw new Error(`CHS returned ${res.status}`);
     const station = this._arrayFromApi(await res.json()).find((item) => String(item?.code || "") === String(code));
     if (!station?.id) throw new Error(`CHS station ${code} was not found`);
@@ -893,31 +926,39 @@ class TideWiseCard extends HTMLElement {
     return /^\d+$/.test(raw) ? raw : "";
   }
 
-  async _fetchCanadaSeriesRows(stationId, from, to) {
+  async _fetchCanadaSeriesRows(stationId, from, to, signal) {
     const preferred = this._normalizeCanadaSeriesCode(this._config.ca_series_code);
     const seriesCodes = [preferred, "wlp", "wlf"].filter((value, index, list) => value && list.indexOf(value) === index);
     const errors = [];
     for (const seriesCode of seriesCodes) {
       try {
-        const rows = await this._fetchCanadaSeriesCodeRows(stationId, seriesCode, from, to);
+        const rows = await this._fetchCanadaSeriesCodeRows(stationId, seriesCode, from, to, signal);
+        if (signal.aborted) return;
         if (rows.length >= 4) return { rows, seriesCode };
         errors.push(`${seriesCode}: not enough data`);
       } catch (err) {
+        if (signal.aborted) return;
         errors.push(`${seriesCode}: ${err.message}`);
       }
     }
     throw new Error(`CHS did not return enough water-level prediction or forecast data for this station (${errors.join("; ")}).`);
   }
 
-  async _fetchCanadaSeriesCodeRows(stationId, seriesCode, from, to) {
+  async _fetchCanadaSeriesCodeRows(stationId, seriesCode, from, to, signal) {
     const url = `https://api-iwls.dfo-mpo.gc.ca/api/v1/stations/${encodeURIComponent(stationId)}/data?time-series-code=${encodeURIComponent(seriesCode)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`CHS returned ${res.status}`);
     return this._normalizeCanadaSeriesRows(await res.json());
   }
 
+  _hasHeight(value) {
+    return Number.isFinite(value) ||
+      (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)));
+  }
+
   _normalizeCanadaSeriesRows(json) {
     return this._arrayFromApi(json)
+      .filter(item => this._hasHeight(item?.value))
       .map((item) => {
         const time = this._applyTimeOffset(new Date(item.eventDate || item.date || item.time));
         const rawValue = Number(item.value);
@@ -1005,12 +1046,12 @@ class TideWiseCard extends HTMLElement {
     return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   }
 
-  async _fetchAutoSources() {
+  async _fetchAutoSources(signal) {
     const [coops, nws] = await Promise.all([
-      this._fetchCoopsObservations().catch((err) => ({ error: err.message })),
-      this._fetchNwsForecast().catch((err) => ({ error: err.message }))
+      this._fetchCoopsObservations(signal).catch((err) => ({ error: err.message })),
+      this._fetchNwsForecast(signal).catch((err) => ({ error: err.message }))
     ]);
-    const surf = this._config.auto_surf_forecast ? await this._fetchNwsSurfForecast(nws).catch((err) => ({ error: err.message })) : {};
+    const surf = !signal.aborted && this._config.auto_surf_forecast ? await this._fetchNwsSurfForecast(nws, signal).catch((err) => ({ error: err.message })) : {};
     return {
       coops: coops || {},
       nws: nws || {},
@@ -1019,7 +1060,7 @@ class TideWiseCard extends HTMLElement {
     };
   }
 
-  async _fetchCoopsObservations() {
+  async _fetchCoopsObservations(signal) {
     const { station, units } = this._config;
     const base = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter";
     const common = `station=${station}&time_zone=lst_ldt&units=${units}&application=tidewise_card&format=json&date=latest`;
@@ -1029,7 +1070,7 @@ class TideWiseCard extends HTMLElement {
       ["air_pressure", "pressure"]
     ];
     const results = await Promise.all(products.map(async ([product, key]) => {
-      const res = await fetch(`${base}?${common}&product=${product}`);
+      const res = await fetch(`${base}?${common}&product=${product}`, { signal });
       if (!res.ok) return [key, null];
       const json = await res.json();
       if (json.error) return [key, null];
@@ -1039,37 +1080,37 @@ class TideWiseCard extends HTMLElement {
     return Object.fromEntries(results.filter(([, value]) => value));
   }
 
-  async _fetchNwsForecast() {
+  async _fetchNwsForecast(signal) {
     const { lat, lon } = this._getForecastLatLon();
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return {};
     const headers = { Accept: "application/geo+json" };
-    const pointRes = await fetch(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, { headers });
+    const pointRes = await fetch(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, { headers, signal });
     if (!pointRes.ok) return {};
     const point = await pointRes.json();
     const hourlyUrl = point?.properties?.forecastHourly;
     if (!hourlyUrl) return {};
-    const hourlyRes = await fetch(hourlyUrl, { headers });
+    const hourlyRes = await fetch(hourlyUrl, { headers, signal });
     if (!hourlyRes.ok) return {};
     const hourly = await hourlyRes.json();
     const period = hourly?.properties?.periods?.[0] || null;
     return { point: point.properties || {}, period };
   }
 
-  async _fetchNwsSurfForecast(nwsData) {
+  async _fetchNwsSurfForecast(nwsData, signal) {
     const beachArea = this._selectedNwsBeachArea();
     const office = this._config.nws_office || beachArea?.office || String(nwsData?.point?.cwa || "").toUpperCase();
     if (!office) return {};
     const zoneId = this._config.surf_zone || beachArea?.zone || this._nwsForecastZoneId(nwsData?.point?.forecastZone);
-    const productText = await this._fetchLegacyNwsSurfProduct(office);
+    const productText = await this._fetchLegacyNwsSurfProduct(office, signal);
     if (productText) return this._parseSurfForecastText(productText, office, zoneId);
     const headers = { Accept: "application/geo+json" };
-    const listRes = await fetch(`https://api.weather.gov/products/types/SRF/locations/${office}`, { headers });
+    const listRes = await fetch(`https://api.weather.gov/products/types/SRF/locations/${office}`, { headers, signal });
     if (!listRes.ok) return {};
     const list = await listRes.json();
     const first = list?.["@graph"]?.[0] || list?.features?.[0] || null;
     const productUrl = first?.["@id"] || first?.id || first?.properties?.["@id"] || first?.properties?.id;
     if (!productUrl) return {};
-    const productRes = await fetch(productUrl, { headers });
+    const productRes = await fetch(productUrl, { headers, signal });
     if (!productRes.ok) return {};
     const product = await productRes.json();
     const text = product?.productText || product?.properties?.productText || "";
@@ -1084,9 +1125,9 @@ class TideWiseCard extends HTMLElement {
     return NWS_SRF_OFFICES.find((office) => office.nws === this._config.nws_office) || null;
   }
 
-  async _fetchLegacyNwsSurfProduct(office) {
+  async _fetchLegacyNwsSurfProduct(office, signal) {
     const url = `https://forecast.weather.gov/product.php?site=${office}&issuedby=${office}&product=SRF&format=TXT`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) return "";
     return res.text();
   }
@@ -2038,8 +2079,22 @@ class TideWiseCard extends HTMLElement {
   }
 
   _renderError(msg) {
+    this._clearData();
     const root = this.shadowRoot.getElementById("root");
     if (root) root.innerHTML = `<div class="error">${this._escape(msg || "Could not load tide data")}</div>`;
+  }
+
+  _clearChart() {
+    this._chartObserver?.disconnect();
+    this._chartObserver = null;
+    this._chartCanvas = null;
+  }
+
+  _clearData() {
+    // A clock tick must never restore the last station or cover a refresh error.
+    this._data = null;
+    this._autoData = {};
+    this._clearChart();
   }
 
   _renderData() {
@@ -2123,10 +2178,22 @@ class TideWiseCard extends HTMLElement {
       ${this._config.debug?.enabled && this._config.debug?.panel ? this._debugHtml(fish, chartPredictions, cur, rising, unitLabel) : ""}
     `;
 
-    requestAnimationFrame(() => {
-      this._chartCanvas = this.shadowRoot.getElementById("tideCanvas");
+    this._clearChart();
+    const canvas = this.shadowRoot.getElementById("tideCanvas");
+    if (!canvas) return;
+    this._chartCanvas = canvas;
+    const draw = () => {
+      if (canvas !== this._chartCanvas) return;
       this._drawChart(chartPredictions, now, cur, unitLabel, fish?.scores || null, fish?.details || null, [nextHigh, nextLow].filter(Boolean));
-    });
+    };
+    // The first observation paints the chart. Later size changes redraw only
+    // the canvas, preserving the scroll position and the open debug panel.
+    if (typeof ResizeObserver === "function") {
+      this._chartObserver = new ResizeObserver(draw);
+      this._chartObserver.observe(canvas);
+    } else {
+      requestAnimationFrame(draw);
+    }
   }
 
   _pillHtml(type, tide, unitLabel) {
@@ -2597,12 +2664,22 @@ class TideWiseCard extends HTMLElement {
       const above = item.y - h - gap;
       const below = item.y + gap;
       const rows = item.above ? [above, below] : [below, above];
+      // Let an imminent turn share the left edge with NOW before placing a
+      // limit there. Limits can use the far end of their line just as well.
+      const nearTurn = isLimit && labels.some(label => !label.now && label.x < left + w);
       const columns = isLimit
-        ? (item.above ? [right - w - 2, left + 4] : [left + 4, right - w - 2])
+        ? (item.above || nearTurn ? [right - w - 2, left + 4] : [left + 4, right - w - 2])
         : [item.x - w / 2, item.x + gap, item.x - w - gap];
       // Near a turn, stack the two captions if side-by-side placement is tight.
       if (!isLimit) rows.push(item.y - h / 2, above - h - 4, below + h + 4);
       for (const box of occupied) {
+        // Near a steep turn, the two dots can differ in height just enough
+        // to exhaust the fixed rows. Also try stacking flush with a caption.
+        if (!isLimit && box.h > 12) {
+          for (const y of [box.y + box.h + 3, box.y - h - 3]) {
+            if (Math.abs(y + h / 2 - item.y) <= 38) rows.push(y);
+          }
+        }
         for (const x of [box.x + box.w + 3, box.x - w - 3]) {
           if (isLimit || Math.abs(x + w / 2 - item.x) <= w + 12) columns.push(x);
         }

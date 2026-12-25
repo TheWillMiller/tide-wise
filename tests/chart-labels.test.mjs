@@ -16,7 +16,7 @@ const at = time => "2026-08-30 " + time;
 const high = { t: at("03:15"), type: "H", v: "2" };
 const low = { t: at("09:20"), type: "L", v: "0.5" };
 
-function draw({ width, height, current = 1.8, unit = "m", limits = {}, events = [high, low], dpr = 1 }) {
+function draw({ width, height, current = 1.8, unit = "m", limits = {}, events = [high, low], dpr = 1, curve }) {
   const labels = [], markers = [], axis = [], attributes = {};
   // Record the actual padded rectangles, not just text origins.
   let box;
@@ -39,7 +39,7 @@ function draw({ width, height, current = 1.8, unit = "m", limits = {}, events = 
     setAttribute: (key, value) => { attributes[key] = value; }
   };
   window.devicePixelRatio = dpr;
-  card._drawChart([
+  card._drawChart(curve || [
     { t: at("00:00"), v: String(current) }, high, low,
     { t: at("15:25"), v: "2" }, { t: at("21:30"), v: "0.5" },
     { t: "2026-08-31 00:00", v: "1.8" }
@@ -77,6 +77,26 @@ test("negative heights, long labels, adjacent limits, and high-density displays"
   for (const width of [220, 300, 450, 700]) {
     const { texts } = draw({ width, height: 86, unit: "ft", current: -12.3, limits, events, dpr: 2 });
     assert.deepEqual(texts.sort(), ["H 12:45PM", "L 12:05AM", "MAX 12.5ft", "MIN -12.5ft", "NOW  -12.3ft"]);
+  }
+});
+
+test("steep turns near NOW keep their captions on a phone, including both limits", () => {
+  for (const nextLow of [false, true]) {
+    const current = nextLow ? 0.36 : 5.87;
+    const events = nextLow ? [
+      { t: at("00:26"), type: "L", v: "0.295" },
+      { t: at("06:38"), type: "H", v: "5.61" }
+    ] : [
+      { t: at("00:42"), type: "H", v: "6.037" },
+      { t: at("06:54"), type: "L", v: "0.59" }
+    ];
+    const curve = [
+      { t: at("00:00"), v: String(current) }, ...events,
+      { t: at("18:30"), v: "0.295" }, { t: "2026-08-31 00:00", v: "2" }
+    ];
+    const limits = nextLow ? { minimum_safe_tide: 1.2, maximum_safe_tide: 4.6 } : {};
+    const { texts } = draw({ width: 300, height: 86, current, unit: "ft", events, curve, limits, dpr: 2 });
+    assert.equal(texts.length, nextLow ? 5 : 3, texts.join(", "));
   }
 });
 
