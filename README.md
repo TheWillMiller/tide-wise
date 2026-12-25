@@ -374,6 +374,8 @@ If your source integration does not expose a compatible attribute, use [examples
 
 ## Dashboard Size
 
+The chart positions `NOW`, the next high and low times, and any configured tide limits around the marker dots. On narrow cards it moves labels to the other side of a marker or stacks them. If a label still will not fit, the chart omits it and keeps the marker or limit line. The next high and low times also appear below the chart. Screen readers can read the current level, configured limits, and plotted turn times from the chart description.
+
 TideWise is a dense chart card. In Home Assistant section/grid dashboards, give it enough horizontal space:
 
 ```yaml

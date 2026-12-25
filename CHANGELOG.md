@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed overlapping `NOW` and high/low captions on narrow tide charts ([#13](https://github.com/TheWillMiller/tide-wise/issues/13)). The chart also reserves room for configured limits, marker dots, and axis numbers.
+- Added a screen reader summary of the current level, configured limits, and high/low times on the chart.
+
 ## 0.9.9
 
 ### Fixed

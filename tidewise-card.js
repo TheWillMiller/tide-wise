@@ -2412,7 +2412,10 @@ class TideWiseCard extends HTMLElement {
     const limitValues = safeLimits.map((limit) => limit.value);
     const minV = Math.min(...vals, ...limitValues) - 0.5;
     const maxV = Math.max(...vals, ...limitValues) + 0.5;
-    const padL = 34;
+    // Leave the plotted point and its outline clear of the axis numbers.
+    ctx.font = "bold 9px monospace";
+    const axisWidth = Math.max(...[minV, maxV].map(v => ctx.measureText(v.toFixed(1)).width));
+    const padL = Math.max(34, Math.ceil(axisWidth) + 10);
     const padR = 8;
     const padT = 8;
     const padB = 12;
@@ -2434,9 +2437,8 @@ class TideWiseCard extends HTMLElement {
       ctx.lineTo(W - padR, y);
       ctx.stroke();
       ctx.fillStyle = theme.axis;
-      ctx.font = "bold 9px monospace";
       ctx.textAlign = "right";
-      ctx.fillText(v.toFixed(1), padL - 3, y + 3);
+      ctx.fillText(v.toFixed(1), padL - 9, y + 3);
     }
 
     for (let i = 0; i < predictions.length - 1; i++) {
@@ -2476,6 +2478,9 @@ class TideWiseCard extends HTMLElement {
       }
     }
 
+    // Draw the curves and markers first, then lay out their captions together.
+    const limitLabels = [];
+    const eventLabels = [];
     safeLimits.forEach((limit) => {
       const y = toY(limit.value);
       const isMinimum = limit.kind === "minimum";
@@ -2495,21 +2500,23 @@ class TideWiseCard extends HTMLElement {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const label = `${isMinimum ? "MIN" : "MAX"} ${limit.value.toFixed(1)}${unitLabel}`;
-      ctx.font = "bold 9px monospace";
-      const labelWidth = ctx.measureText(label).width;
-      const labelX = isMinimum ? W - padR - labelWidth - 10 : padL + 4;
-      const labelY = Math.max(padT, Math.min(H - padB - 15, isMinimum ? y - 17 : y + 2));
-      ctx.fillStyle = theme.labelBg;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      this._roundedRect(ctx, labelX, labelY, labelWidth + 8, 15, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = color;
-      ctx.textAlign = "left";
-      ctx.fillText(label, labelX + 4, labelY + 10);
+      limitLabels.push({
+        text: `${isMinimum ? "MIN" : "MAX"} ${limit.value.toFixed(1)}${unitLabel}`,
+        description: `${isMinimum ? "Minimum" : "Maximum"} ${limit.value.toFixed(1)} ${unitLabel}`,
+        y, above: isMinimum, color
+      });
     });
+
+    ctx.beginPath();
+    predictions.forEach((p, i) => {
+      const x = toX(p);
+      const y = toY(parseFloat(p.v));
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = theme.tideLine;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = "round";
+    ctx.stroke();
 
     tideEvents.forEach((ev) => {
       const evTime = this._parseHiloTime(ev.t);
@@ -2535,35 +2542,11 @@ class TideWiseCard extends HTMLElement {
       ctx.strokeStyle = theme.markerStroke;
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.font = "bold 9px monospace";
-      const lw = ctx.measureText(label).width;
-      let lx = ex - lw / 2 - 4;
-      let ly = ey + (isHigh ? -20 : 10);
-      if (lx < padL) lx = padL;
-      if (lx + lw + 8 > W - padR) lx = W - padR - lw - 8;
-      if (ly < padT) ly = ey + 10;
-      if (ly > H - padB - 16) ly = ey - 20;
-      ctx.fillStyle = theme.labelBg;
-      ctx.strokeStyle = theme.labelBorder;
-      ctx.lineWidth = 1;
-      this._roundedRect(ctx, lx, ly, lw + 8, 15, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = theme.labelText;
-      ctx.textAlign = "left";
-      ctx.fillText(label, lx + 4, ly + 10);
+      eventLabels.push({
+        text: label, x: ex, y: ey, above: isHigh,
+        description: `${isHigh ? "High" : "Low"} tide at ${this._formatClock(evTime)}`
+      });
     });
-
-    ctx.beginPath();
-    predictions.forEach((p, i) => {
-      const x = toX(p);
-      const y = toY(parseFloat(p.v));
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = theme.tideLine;
-    ctx.lineWidth = 2.5;
-    ctx.lineJoin = "round";
-    ctx.stroke();
 
     const nx = Math.max(padL, Math.min(W - padR, padL + ((now.getTime() - startMs) / spanMs) * cW));
     const ny = toY(cur);
@@ -2583,23 +2566,72 @@ class TideWiseCard extends HTMLElement {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    const lbl = `NOW  ${cur.toFixed(1)}${unitLabel}`;
+    const current = {
+      text: `NOW  ${cur.toFixed(1)}${unitLabel}`, x: nx, y: ny, above: true, now: true,
+      description: `Current tide ${cur.toFixed(1)} ${unitLabel}`
+    };
+    const labels = [current, ...limitLabels, ...eventLabels.sort((a, b) => a.x - b.x)];
+    canvas.setAttribute?.("role", "img");
+    canvas.setAttribute?.("aria-label", labels.map(item => item.description).join(". "));
+    this._drawChartLabels(ctx, labels, theme, padL, W - padR, padT, H - padB);
+  }
+
+  _drawChartLabels(ctx, labels, theme, left, right, top, bottom) {
+    // Reserve every dot. Place NOW and configured limits first, then the turns.
+    const occupied = labels.filter(item => item.x !== undefined).map(({ x, y }) =>
+      ({ x: x - 6, y: y - 6, w: 12, h: 12 })
+    );
     ctx.font = "bold 9px monospace";
-    const tw = ctx.measureText(lbl).width;
-    let bx = nx - tw / 2 - 5;
-    let by = ny - 22;
-    if (bx < padL) bx = padL;
-    if (bx + tw + 10 > W - padR) bx = W - padR - tw - 10;
-    if (by < padT) by = ny + 8;
-    ctx.fillStyle = theme.nowLabelBg;
-    ctx.strokeStyle = theme.nowLabelBorder;
-    ctx.lineWidth = 1;
-    this._roundedRect(ctx, bx, by, tw + 10, 16, 4);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = theme.labelText;
     ctx.textAlign = "left";
-    ctx.fillText(lbl, bx + 5, by + 11);
+    ctx.lineWidth = 1;
+    for (const item of labels) {
+      const pad = item.now ? 5 : 4;
+      const w = ctx.measureText(item.text).width + pad * 2;
+      const h = item.now ? 16 : 15;
+      if (w > right - left || h > bottom - top) continue;
+
+      // Point captions stay close to their dot. Limit captions can slide along
+      // the entire line. Try the preferred side first, then the opposite side.
+      const isLimit = item.x === undefined;
+      const gap = isLimit ? 2 : 9;
+      const above = item.y - h - gap;
+      const below = item.y + gap;
+      const rows = item.above ? [above, below] : [below, above];
+      const columns = isLimit
+        ? (item.above ? [right - w - 2, left + 4] : [left + 4, right - w - 2])
+        : [item.x - w / 2, item.x + gap, item.x - w - gap];
+      // Near a turn, stack the two captions if side-by-side placement is tight.
+      if (!isLimit) rows.push(item.y - h / 2, above - h - 4, below + h + 4);
+      for (const box of occupied) {
+        for (const x of [box.x + box.w + 3, box.x - w - 3]) {
+          if (isLimit || Math.abs(x + w / 2 - item.x) <= w + 12) columns.push(x);
+        }
+      }
+      let position;
+      for (const column of columns) {
+        const x = Math.max(left, Math.min(right - w, column));
+        for (const row of rows) {
+          const y = Math.max(top, Math.min(bottom - h, row));
+          if (!occupied.some(b => x < b.x + b.w + 2 && x + w + 2 > b.x &&
+                                  y < b.y + b.h + 2 && y + h + 2 > b.y)) {
+            position = { x, y, w, h };
+            break;
+          }
+        }
+        if (position) break;
+      }
+      // The chart description retains every caption if the plot is too small.
+      if (!position) continue;
+      occupied.push(position);
+      const { x, y } = position;
+      ctx.fillStyle = item.now ? theme.nowLabelBg : theme.labelBg;
+      ctx.strokeStyle = item.color || (item.now ? theme.nowLabelBorder : theme.labelBorder);
+      this._roundedRect(ctx, x, y, w, h, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = item.color || theme.labelText;
+      ctx.fillText(item.text, x + pad, y + h - 5);
+    }
   }
 
   _roundedRect(ctx, x, y, w, h, r) {
