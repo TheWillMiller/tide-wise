@@ -7,6 +7,7 @@
 - Redraw the chart when the card changes size and keep high and low captions visible near steep turns on phones.
 - Refresh UKHO and generic cards when the selected Home Assistant sensor changes or recovers. Prevent old station requests and minute ticks from restoring stale predictions after a switch or error.
 - Skip missing heights while retaining real zeros. Use valid NOAA turns when interval predictions are missing and preserve CHS forecasts already spaced six minutes apart.
+- Stop displaying the last predicted height and a fishing rating as current when predictions are entirely in the future or past. Keep upcoming turns and fishing windows visible, and label expired charts as history.
 
 ## 0.9.9
 

@@ -134,3 +134,15 @@ test("turns from one minute to six hours away stay legible on both reported card
     }
   }
 });
+
+test("future turns and limits remain accessible without a false current marker", () => {
+  const { texts, attributes, markers } = draw({
+    width: 300, height: 86, current: null, curve: [high, low],
+    limits: { minimum_safe_tide: 0.7 }
+  });
+  assert.deepEqual(texts.sort(), ["H 3:15AM", "L 9:20AM", "MIN 0.7m"]);
+  assert.equal(markers.length, 2);
+  assert.match(attributes["aria-label"], /^Current tide unavailable/);
+  assert.match(attributes["aria-label"], /High tide at 3:15 AM/);
+  assert.match(attributes["aria-label"], /Minimum 0.7 m/);
+});

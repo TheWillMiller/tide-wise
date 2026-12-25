@@ -378,6 +378,8 @@ TideWise checks its source every 15 minutes and updates the clock and tide displ
 
 Rows with missing heights are skipped. A reported zero remains a valid tide height. When the NOAA interval series is missing, TideWise can still draw a curve from at least two valid high and low events.
 
+If the first prediction is still ahead, **Current Tide** reads **Unavailable**. Upcoming highs, lows and fishing windows remain visible. The card starts showing the current height, chart marker and optional fishing rating when a prediction matches the current time or two predictions bracket it. The direction arrow also requires a different predicted height ten minutes ahead. After the final prediction, the chart is labeled **Tide History** until the source updates.
+
 ## Dashboard Size
 
 The chart redraws when the card changes size, including on phone rotation. Resizing uses the predictions already loaded.

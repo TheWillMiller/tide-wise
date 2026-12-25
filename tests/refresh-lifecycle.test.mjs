@@ -188,3 +188,78 @@ test("resize redraws only the current chart and releases detached observers", t 
   observers[1].draw();
   assert.equal(draws.length, 2);
 });
+
+test("interpolation requires an exact sample or a valid surrounding pair", () => {
+  const card = new Card();
+  const rows = [
+    { t: "2026-06-12 10:00", v: "0" },
+    { t: "2026-06-12 10:06", v: "-1" }
+  ];
+  const at = (minute, points = rows) => card._interpolateHeight(points, new Date(2026, 5, 12, 10, minute));
+  assert.equal(at(-1), null);
+  assert.equal(at(0), 0);
+  assert.equal(at(3), -0.5);
+  assert.equal(at(6), -1);
+  assert.equal(at(7), null);
+  assert.equal(at(0, [rows[0], ...rows]), 0, "a duplicate timestamp must not divide by zero");
+  assert.equal(at(0, []), null);
+  for (const v of [null, " ", "unknown"]) {
+    assert.equal(at(3, [rows[0], { ...rows[1], v }]), null);
+  }
+});
+
+test("future turns keep the forecast and independent warning without a present score", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 5, 12, 10).getTime() });
+  const card = new Card();
+  card.hass = { states: {
+    "sensor.tide": { state: "ready", attributes: { predictions: [
+      ["2026-06-12 09:00", null, "L"],
+      ["2026-06-12 11:15", 3, "H"],
+      ["2026-06-12 17:15", 0, "L"]
+    ] } },
+    "sensor.risk": { state: "high" }
+  } };
+  card.setConfig({ ...entity, show_fishing_score: true, debug: true, rip_current_risk_entity: "sensor.risk" });
+  const html = () => card.root.innerHTML;
+  const fish = card._buildFishingScores(card._data.predictions);
+  assert.equal(fish.currentDetail, null);
+  assert.equal(fish.currentScore, null);
+  assert.ok(fish.bestWindow);
+  assert.match(html(), /Current fishing score unavailable/);
+  assert.match(html(), /High rip risk active/);
+  assert.match(html(), /current tide<\/span><span class="debug-value">unavailable/);
+  assert.match(html(), /class="x-tick">11:15 AM/);
+  assert.match(html(), /class="pill-ft">3.0 m/);
+  assert.match(html(), /class="pill-ft">0.0 m/);
+  assert.doesNotMatch(html(), /NaN|class="direction-chip"|class="fish-score|class="x-tick">Now/);
+
+  // Crossing the first and last turn should not require reloading the source.
+  t.mock.timers.tick(75 * 60000);
+  card._updateLive();
+  assert.match(html(), /class="current-value">3.0/);
+  assert.match(html(), /▼ Falling/);
+  assert.match(html(), /class="fish-score/);
+  t.mock.timers.tick(6 * 3600000);
+  card._updateLive();
+  assert.match(html(), /class="current-value">0.0/);
+  assert.doesNotMatch(html(), /class="direction-chip"/);
+  t.mock.timers.tick(60000);
+  card._updateLive();
+  assert.match(html(), /Tide History/);
+  assert.match(html(), /Unavailable/);
+  assert.match(html(), /High rip risk active/);
+  assert.doesNotMatch(html(), /class="direction-chip"|class="fish-score|class="x-tick">Now|class="fish-next"/);
+  assert.equal(card._fishBand, null);
+});
+
+test("coarse intervals retain the earlier sample needed to place the current marker", () => {
+  const card = new Card();
+  const rows = [9, 10, 11, 12, 13, 14].map(h => ({
+    t: card._formatNoaaTime(new Date(2026, 5, 12, h)), v: String(h - 10)
+  }));
+  const now = new Date(2026, 5, 12, 10, 30);
+  const chart = card._rollingPredictions(rows, now);
+  assert.deepEqual(chart, rows.slice(1));
+  assert.equal(card._interpolateHeight(chart, now), 0.5);
+  assert.match(card._xAxisHtml(chart, now), /10:00 AM/);
+});

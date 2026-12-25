@@ -1374,19 +1374,32 @@ class TideWiseCard extends HTMLElement {
     if (!Array.isArray(predictions) || !predictions.length) return [];
     const start = now.getTime() - 6 * 60 * 1000;
     const end = now.getTime() + 24 * 60 * 60 * 1000;
+    let previous;
     const rolling = predictions.filter((p) => {
       const t = this._parsePredictionTime(p.t).getTime();
+      if (t < start) previous = p;
       return Number.isFinite(t) && t >= start && t <= end;
     });
+    // Coarser feeds can put the left side of the current interval just
+    // outside the six-minute margin. Keep it on the chart in that case.
+    if (previous && rolling.length && this._parsePredictionTime(rolling[0].t) > now) {
+      rolling.unshift(previous);
+    }
     return rolling.length >= 4 ? rolling : predictions;
   }
 
-  _xAxisHtml(predictions) {
-    if (!predictions || predictions.length < 2) {
-      return `<div class="x-row"><span class="x-tick">Now</span><span class="x-tick">+6h</span><span class="x-tick">+12h</span><span class="x-tick">+18h</span><span class="x-tick">+24h</span></div>`;
-    }
+  _xAxisHtml(predictions, now = new Date()) {
+    if (!predictions || predictions.length < 2) return "";
     const start = this._parsePredictionTime(predictions[0].t).getTime();
     const end = this._parsePredictionTime(predictions[predictions.length - 1].t).getTime();
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
+    // A future-only forecast or a short, uncropped series can start
+    // hours away from now. Label the actual plotted times instead.
+    if (start > now || end < now || now - start > 6 * 60000) {
+      const ticks = [start, start + (end - start) / 2, end].map(ms =>
+        `<span class="x-tick">${this._formatClock(new Date(ms))}</span>`);
+      return `<div class="x-row">${ticks.join("")}</div>`;
+    }
     const labels = [];
     for (let i = 0; i <= 4; i++) {
       if (i === 0) {
@@ -1935,7 +1948,7 @@ class TideWiseCard extends HTMLElement {
     return value + (relaxed - value) * f;
   }
 
-  _buildFishingScores(predictions) {
+  _buildFishingScores(predictions, now = new Date(), cur = this._interpolateHeight(predictions, now)) {
     const weights = this._modeWeights();
     const { lat, lon } = this._getForecastLatLon();
     const weather = this._getWeatherState();
@@ -1954,9 +1967,8 @@ class TideWiseCard extends HTMLElement {
     const wave = this._waveScore(waveFt);
     const rain = this._rainScore(rainIn);
     const clarity = this._clarityScore(wind, wave, rain, weatherScore);
-    const age = this._moonAge(new Date());
+    const age = this._moonAge(now);
     const moonMult = this._moonMultiplier(age);
-    const now = new Date();
     const nowMs = now.getTime();
     const maxFutureMs = nowMs + 12 * 60 * 60 * 1000;
     const steps = predictions.length;
@@ -2010,10 +2022,12 @@ class TideWiseCard extends HTMLElement {
         bestIdx = i;
       }
     });
-    const currentScore = smoothedScores[currentIdx] || scores[currentIdx] || 0;
-    const currentDetail = details[currentIdx];
+    // The nearest point can be a future turn. Keep the forecast curve
+    // and best window, but only rate "now" if the tide covers it.
+    const currentDetail = Number.isFinite(cur) ? details[currentIdx] : null;
+    const currentScore = currentDetail?.displayScore ?? null;
     const bestWindow = this._buildBestWindow(details, bestIdx);
-    const reason = this._buildReason(currentDetail, bestWindow);
+    const reason = currentDetail ? this._buildReason(currentDetail, bestWindow) : "Current fishing score unavailable.";
     return { scores: smoothedScores, finalScores: scores, details, currentScore, currentDetail, age, bestWindow, reason };
   }
 
@@ -2068,9 +2082,11 @@ class TideWiseCard extends HTMLElement {
     return `${label} now: ${main}.${help}${window}`;
   }
 
-  _safetyBadgeHtml(detail) {
-    if (!detail?.rip || detail.rip.score >= 0.65) return "";
-    if (!String(detail.rip.label || "").includes("high")) return "";
+  _safetyBadgeHtml(now) {
+    // Live warnings are independent of the tide forecast's time range.
+    const rip = this._ripCurrentScore(this._getRipCurrentRisk(now), this._getUnsafeToSwim());
+    if (rip.label === "unsafe surf") return `<div class="safety-badge">&#9888; Unsafe surf</div>`;
+    if (rip.label !== "high rip risk") return "";
     return `<div class="safety-badge">&#9888; High rip risk active</div>`;
   }
 
@@ -2105,14 +2121,17 @@ class TideWiseCard extends HTMLElement {
     const now = new Date();
     const cur = this._interpolateHeight(predictions, now);
     const nxt = this._interpolateHeight(predictions, new Date(now.getTime() + 600000));
-    const rising = nxt > cur;
+    const direction = !Number.isFinite(cur) || !Number.isFinite(nxt) || cur === nxt
+      ? "" : nxt > cur ? "Rising" : "Falling";
+    const expired = this._parsePredictionTime(predictions[predictions.length - 1].t) < now;
     const upcoming = hilo.filter((p) => this._parseHiloTime(p.t) > now);
     const nextLow = upcoming.find((p) => p.type === "L");
     const nextHigh = upcoming.find((p) => p.type === "H");
     const chartPredictions = this._rollingPredictions(predictions, now);
-    const fish = this._config.show_fishing_score ? this._buildFishingScores(chartPredictions) : null;
-    const scoreInfo = fish ? this._scoreLabel(fish.currentScore, this._fishBand) : null;
-    if (scoreInfo) this._fishBand = scoreInfo.band;
+    const fish = this._config.show_fishing_score && !expired ? this._buildFishingScores(chartPredictions, now, cur) : null;
+    const scoreInfo = Number.isFinite(fish?.currentScore) ? this._scoreLabel(fish.currentScore, this._fishBand) : null;
+    this._fishBand = scoreInfo?.band ?? null;
+    const safetyBadge = this._config.show_fishing_score ? this._safetyBadgeHtml(now) : "";
     const phaseName = fish ? this._moonPhaseName(fish.age) : "";
     const waterTempLabel = this._formatWaterTemp(this._getWaterTempF());
     const weather = this._getWeatherState();
@@ -2128,7 +2147,7 @@ class TideWiseCard extends HTMLElement {
     const headerBadges = [
       waterTempLabel ? `<span class="water-temp-chip">Water ${waterTempLabel}</span>` : "",
       fish ? `<span class="fish-moon">${phaseName}</span>` : "",
-      fish ? `<span class="fish-score ${scoreInfo.cls}">${scoreInfo.text}</span>` : ""
+      scoreInfo ? `<span class="fish-score ${scoreInfo.cls}">${scoreInfo.text}</span>` : ""
     ].filter(Boolean).join("");
     const root = this.shadowRoot.getElementById("root");
 
@@ -2141,27 +2160,29 @@ class TideWiseCard extends HTMLElement {
         <div class="current-icon">&#127754;</div>
         <div>
           <div class="current-label">Current Tide</div>
-          <div class="current-value">${cur.toFixed(1)}<span class="current-unit"> ${unitLabel}</span></div>
+          <div class="current-value">${Number.isFinite(cur)
+            ? `${cur.toFixed(1)}<span class="current-unit"> ${unitLabel}</span>`
+            : '<span class="current-unit">Unavailable</span>'}</div>
         </div>
         <div class="condition-spacer"></div>
         ${windLabel ? `<div class="condition-chip">${windLabel}</div>` : ""}
-        <div class="direction-chip">
+        ${direction ? `<div class="direction-chip">
           <div class="pulse-dot"></div>
-          <span>${rising ? "▲ Rising" : "▼ Falling"}</span>
-        </div>
+          <span>${direction === "Rising" ? "▲" : "▼"} ${direction}</span>
+        </div>` : ""}
       </div>
       <div class="chart-section">
         <div class="chart-header">
-          <div class="section-label">${this._config.show_fishing_score ? "&#127907; Tide &amp; Fishing" : "Tide Forecast"}</div>
+          <div class="section-label">${expired ? "Tide History" : fish ? "&#127907; Tide &amp; Fishing" : "Tide Forecast"}</div>
           ${headerBadges ? `<div class="fish-badge-row">${headerBadges}</div>` : ""}
         </div>
         <div class="chart-wrap"><canvas id="tideCanvas"></canvas></div>
-        ${this._xAxisHtml(chartPredictions)}
+        ${this._xAxisHtml(chartPredictions, now)}
       </div>
       ${fish ? `
         <div class="fish-footer">
           <div class="fish-reason">${this._escape(fish.reason)}</div>
-          ${this._safetyBadgeHtml(fish.currentDetail)}
+          ${safetyBadge}
           <div class="fish-next">${fish.bestWindow ? "Best: " + fish.bestWindow : ""}</div>
         </div>
         <div class="fish-legend">
@@ -2170,12 +2191,12 @@ class TideWiseCard extends HTMLElement {
           <div class="legend-item good"><div class="legend-dot good"></div>Good</div>
           <div class="legend-item fair"><div class="legend-dot fair"></div>Fair</div>
           <div class="legend-item slow"><div class="legend-dot slow"></div>Slow</div>
-        </div>` : ""}
+        </div>` : safetyBadge}
       <div class="tides-grid">
         ${this._pillHtml("low", nextLow, unitLabel)}
         ${this._pillHtml("high", nextHigh, unitLabel)}
       </div>
-      ${this._config.debug?.enabled && this._config.debug?.panel ? this._debugHtml(fish, chartPredictions, cur, rising, unitLabel) : ""}
+      ${this._config.debug?.enabled && this._config.debug?.panel ? this._debugHtml(fish, chartPredictions, cur, direction, unitLabel) : ""}
     `;
 
     this._clearChart();
@@ -2213,7 +2234,7 @@ class TideWiseCard extends HTMLElement {
       </div>`;
   }
 
-  _debugHtml(fish, predictions, cur, rising, unitLabel) {
+  _debugHtml(fish, predictions, cur, direction, unitLabel) {
     const detail = fish?.currentDetail;
     const { lat, lon } = this._getForecastLatLon();
     const weather = this._getWeatherState();
@@ -2281,7 +2302,7 @@ class TideWiseCard extends HTMLElement {
             <div class="debug-section-title">Result</div>
             ${rows([
               ["debug target", "current point / Now"],
-              ["curve mode", "future bite potential"],
+              ["curve mode", fish ? "future bite potential" : "tide only"],
               ["band", band],
               ["component sum", detail?.componentSum],
               ["pre-cap score", detail?.componentSum],
@@ -2290,9 +2311,9 @@ class TideWiseCard extends HTMLElement {
               ["active cap", detail?.cap],
               ["final current score", finalCurrentScore],
               ["display score (smoothed)", displayScore],
-              ["reason", fish?.reason || "fishing score disabled"],
+              ["reason", fish?.reason || (this._config.show_fishing_score ? "predictions expired" : "fishing score disabled")],
               ["best window", fish?.bestWindow || "none"],
-              ["current tide", `${cur.toFixed(1)} ${unitLabel} ${rising ? "rising" : "falling"}`]
+              ["current tide", Number.isFinite(cur) ? `${cur.toFixed(1)} ${unitLabel} ${direction.toLowerCase()}`.trim() : "unavailable"]
             ])}
             <div class="debug-section-title">Sources</div>
             ${rows([
@@ -2615,31 +2636,34 @@ class TideWiseCard extends HTMLElement {
       });
     });
 
-    const nx = Math.max(padL, Math.min(W - padR, padL + ((now.getTime() - startMs) / spanMs) * cW));
-    const ny = toY(cur);
-    ctx.setLineDash([3, 4]);
-    ctx.strokeStyle = "rgba(232,184,75,0.70)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(nx, padT);
-    ctx.lineTo(nx, H - padB);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.arc(nx, ny, 5, 0, Math.PI * 2);
-    ctx.fillStyle = theme.nowMarker;
-    ctx.fill();
-    ctx.strokeStyle = theme.nowMarkerStroke;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    const current = {
-      text: `NOW  ${cur.toFixed(1)}${unitLabel}`, x: nx, y: ny, above: true, now: true,
-      description: `Current tide ${cur.toFixed(1)} ${unitLabel}`
-    };
-    const labels = [current, ...limitLabels, ...eventLabels.sort((a, b) => a.x - b.x)];
+    const labels = [...limitLabels, ...eventLabels.sort((a, b) => a.x - b.x)];
+    if (Number.isFinite(cur)) {
+      const nx = Math.max(padL, Math.min(W - padR, padL + ((now.getTime() - startMs) / spanMs) * cW));
+      const ny = toY(cur);
+      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = "rgba(232,184,75,0.70)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(nx, padT);
+      ctx.lineTo(nx, H - padB);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(nx, ny, 5, 0, Math.PI * 2);
+      ctx.fillStyle = theme.nowMarker;
+      ctx.fill();
+      ctx.strokeStyle = theme.nowMarkerStroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      labels.unshift({
+        text: `NOW  ${cur.toFixed(1)}${unitLabel}`, x: nx, y: ny, above: true, now: true,
+        description: `Current tide ${cur.toFixed(1)} ${unitLabel}`
+      });
+    }
+    const summary = labels.map(item => item.description);
+    if (!Number.isFinite(cur)) summary.unshift("Current tide unavailable");
     canvas.setAttribute?.("role", "img");
-    canvas.setAttribute?.("aria-label", labels.map(item => item.description).join(". "));
+    canvas.setAttribute?.("aria-label", summary.join(". "));
     this._drawChartLabels(ctx, labels, theme, padL, W - padR, padT, H - padB);
   }
 
@@ -2729,15 +2753,22 @@ class TideWiseCard extends HTMLElement {
 
   _interpolateHeight(predictions, target) {
     const targetMs = target.getTime();
-    for (let i = 0; i < predictions.length - 1; i++) {
-      const tA = this._parsePredictionTime(predictions[i].t).getTime();
-      const tB = this._parsePredictionTime(predictions[i + 1].t).getTime();
-      if (targetMs >= tA && targetMs <= tB) {
-        const f = (targetMs - tA) / (tB - tA);
-        return parseFloat(predictions[i].v) + f * (parseFloat(predictions[i + 1].v) - parseFloat(predictions[i].v));
+    let before = null;
+    for (const row of predictions) {
+      const time = this._parsePredictionTime(row.t).getTime();
+      if (!Number.isFinite(time) || !this._hasHeight(row.v)) {
+        before = null;
+        continue;
       }
+      const value = Number(row.v);
+      if (time === targetMs) return value;
+      if (before && before.time < targetMs && targetMs < time) {
+        const f = (targetMs - before.time) / (time - before.time);
+        return before.value + f * (value - before.value);
+      }
+      before = { time, value };
     }
-    return parseFloat(predictions[predictions.length - 1].v);
+    return null;
   }
 
   _parseHiloTime(t) {
