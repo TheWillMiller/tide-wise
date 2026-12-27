@@ -9,7 +9,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/TheWillMiller/tide-wise?label=stars)](https://github.com/TheWillMiller/tide-wise/stargazers)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-yellow?logo=buymeacoffee)](https://buymeacoffee.com/thewillmiller)
 
-**Latest release:** `v0.9.9`
+**Latest release:** `v0.9.10`
 
 TideWise is a Home Assistant dashboard (Lovelace) custom card for tide predictions, current tide height, next high/low tides, and optional fishing bite-window scoring. The default provider is NOAA CO-OPS, with early Canada CHS/DFO support, UK support through the UKHO Tides Home Assistant integration, and international beta support through compatible Home Assistant tide sensors.
 
@@ -189,7 +189,7 @@ type: module
 For quick testing before installing locally, you can add this dashboard resource:
 
 ```yaml
-url: https://cdn.jsdelivr.net/gh/TheWillMiller/tide-wise@v0.9.9/tidewise-card.js
+url: https://cdn.jsdelivr.net/gh/TheWillMiller/tide-wise@v0.9.10/tidewise-card.js
 type: module
 ```
 
@@ -373,6 +373,8 @@ Use `tide_time_mode: as_is` when the entity already exposes local clock times or
 If your source integration does not expose a compatible attribute, use [examples/international-template-sensor.yaml](examples/international-template-sensor.yaml) as the Home Assistant template sensor shape.
 
 ## Dashboard Size
+
+The chart positions `NOW`, the next high and low times, and any configured tide limits around the marker dots. On narrow cards it moves labels to the other side of a marker or stacks them. If a label still will not fit, the chart omits it and keeps the marker or limit line. The next high and low times also appear below the chart. Screen readers can read the current level, configured limits, and plotted turn times from the chart description.
 
 TideWise is a dense chart card. In Home Assistant section/grid dashboards, give it enough horizontal space:
 
@@ -673,7 +675,7 @@ Try:
 
 If HACS still shows an old README, the installed card file may still be current while the HACS display cache is stale.
 
-If HACS shows a short value like `214b6c2` instead of `v0.9.9`, that is a GitHub commit hash. HACS shows commit hashes when a repository has tags but no full GitHub Release yet. Publishing a full GitHub Release makes HACS show the release version instead.
+If HACS shows a short value like `214b6c2` instead of a release version such as `v0.9.10`, that is a GitHub commit hash. HACS shows commit hashes when a repository has tags but no full GitHub Release yet. Publishing a full GitHub Release makes HACS show the release version instead.
 
 ### Card does not show up
 
