@@ -1,6 +1,6 @@
 {
   "name": "tidewise-card",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "description": "Tide predictions with optional bite-window fishing quality scoring for Home Assistant.",
   "type": "module",
   "files": [
